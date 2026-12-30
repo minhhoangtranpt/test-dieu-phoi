@@ -844,6 +844,24 @@ function startRealtimeListeners() {
     (snap) => {
       const map = {};
       snap.forEach(d => { map[d.id] = { id: d.id, ...d.data() }; });
+      state.backDraftsByUser = map;
+      if (state.currentUser) smartRefreshUI();
+    },
+    (err) => console.error('Back drafts snapshot error:', err)
+  );
+
+  // 6. Bản nháp Đánh giá chuyên gia
+  const unsubExpertDrafts = onSnapshot(
+    getExpertDraftsCol(),
+    (snap) => {
+      const map = {};
+      snap.forEach(d => { map[d.id] = { id: d.id, ...d.data() }; });
+      state.expertDraftsByUser = map;
+      if (state.currentUser) smartRefreshUI();
+    },
+    (err) => console.error('Expert drafts snapshot error:', err)
+  );
+
   // 7. Toàn bộ lịch sử nộp (tách thành Dịch xuôi / Dịch ngược / Chuyên gia Back-PAQ / Chuyên gia Tùy chọn)
   const unsubHistory = onSnapshot(
     getSubmissionHistoryCol(),
@@ -1194,40 +1212,6 @@ function setExpertSubFilter(key) {
 
 function setCustomExpertSubFilter(key) {
   state.customExpertSubFilter = key || 'ALL';
-  renderCoordinatorPage();
-}
-
-async function setForwardSubTab(subTab) {
-  if (state.forwardSubTab === 'synthesis' && state.synthesisMode === 'edit' && subTab !== 'synthesis') {
-    await flushAutoSaveSynthesis();
-    state.synthesisMode = 'view';
-  }
-  state.forwardSubTab = subTab;
-  renderCoordinatorPage();
-}
-
-function setBackSubTab(subTab) {
-  state.backSubTab = subTab;
-  renderCoordinatorPage();
-}
-
-function setExpertSubTab(subTab) {
-  state.expertSubTab = subTab;
-  renderCoordinatorPage();
-}
-
-function setForwardSubFilter(key) {
-  state.forwardSubFilter = key || 'ALL';
-  renderCoordinatorPage();
-}
-
-function setBackSubFilter(key) {
-  state.backSubFilter = key || 'ALL';
-  renderCoordinatorPage();
-}
-
-function setExpertSubFilter(key) {
-  state.expertSubFilter = key || 'ALL';
   renderCoordinatorPage();
 }
 
@@ -3576,71 +3560,17 @@ function buildSubmittedCustomExpertListHTML(list) {
 }
 
 function renderExpertOverview() {
-async function downloadSubmittedCustomExpertExcel(subId) {
-  const sub = state.customExpertSubmissions.find(s => s.id === subId);
-  if (!sub) return;
-  const sender = getSubmissionDisplayName(sub, 'ChuyenGia');
-  const title = sub.customTitle || 'Đánh giá tùy chọn';
-  const cols = Array.isArray(sub.customColumns) ? sub.customColumns : [];
-  const rowIds = Array.isArray(sub.customRowIds)
-    ? sub.customRowIds
-    : Object.keys(sub.snapshot || {}).sort((a, b) => ((sub.snapshot[a] && sub.snapshot[a].order) ?? 0) - ((sub.snapshot[b] && sub.snapshot[b].order) ?? 0));
-
-  const metaRows = [
-    [`PHIẾU ĐÁNH GIÁ — ${title.toUpperCase()}`, ''],
-    ['Phiên bản đánh giá', sub.customVersionNumber ? `Phiên bản #${sub.customVersionNumber}` : '—'],
-    ['Chuyên gia', `${sender}${sub.submittedByEmail ? ` (${sub.submittedByEmail})` : ''}`],
-    ['Thời gian gửi', formatSavedTime(sub.serverTimestamp || sub.submittedAt) || '—'],
-    []
-  ];
-
-  const headerRow = ['STT', ...cols.map(c => c.label || 'CỘT'), 'MỨC ĐỘ RÕ RÀNG', 'MỨC ĐỘ LIÊN QUAN', 'GÓP Ý CHỈNH SỬA'];
-  const dataRows = rowIds.map((rid, idx) => {
-    const snap = (sub.snapshot && sub.snapshot[rid]) || {};
-    const clRb = getRubricItem(snap.clarityScore);
-    const relRb = getRubricItem(snap.relevanceScore);
-    return [
-      idx + 1,
-      ...cols.map(c => (snap.cells && snap.cells[c.id]) || ''),
-      clRb ? `${clRb.score} - ${clRb.clarity}` : '',
-      relRb ? `${relRb.score} - ${relRb.relevance}` : '',
-      snap.comment || ''
-    ];
-  });
-
-  const safeName = String(sender).replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 24);
-  const stamp = (sub.submittedAt || new Date().toISOString()).slice(0, 10);
-  await writeExcelOrCsv(
-    `DanhGiaTuyChon_${safeName}_${stamp}`,
-    'DanhGiaTuyChon',
-    [...metaRows, headerRow, ...dataRows],
-    [8, ...cols.map(() => 36), 26, 30, 32]
-  );
-}
-
-async function exportCustomExpertSummaryExcel() {
-  const verInfo = getLatestCustomEvalVersionInfo();
-  if (!verInfo) {
-    showToast('Chưa có Bảng đánh giá tùy chọn nào được đồng bộ sang Hội đồng chuyên gia.', 'error');
-    return;
-  }
-
-  const latestSubs = getLatestCustomExpertSubPerMember();
-  const headerRow = [
-    'STT',
-    ...verInfo.columns.map(c => c.label || 'CỘT'),
-    'ĐIỂM TB RÕ RÀNG',
-    'I-CVI RÕ RÀNG',
-    'ĐIỂM TB LIÊN QUAN',
-    'I-CVI LIÊN QUAN'
-  ];
-  const colWidths = [8, ...verInfo.columns.map(() => 36), 18, 14, 18, 14];
-
-  latestSubs.forEach((sub, i) => {
-    const label = getSubmissionDisplayName(sub, `Chuyên gia ${i + 1}`);
-    headerRow.push(`RÕ RÀNG - ${label}`, `LIÊN QUAN - ${label}`, `GÓP Ý - ${label}`);
-    colWidths.push(22, 24, 30);
-  });
+  const orderedIds = getOrderedItemIds();
+  const verInfo = getLatestSynthesisVersionInfo();
+  const isSynced = Boolean(verInfo);
+  const versionTitle = verInfo && verInfo.versionNumber ? `Phiên bản #${verInfo.versionNumber}` : 'Phiên bản mới nhất';
+  const versionLabel = getLatestSynthesisVersionLabel(verInfo);
+  const allSubs = getNonCoordinatorExpertSubmissions();
+  const latestSubs = getLatestExpertSubPerMember();
+  const olderSubsCount = verInfo
+    ? allSubs.filter(s => !doesExpertSubmissionMatchVersion(s, verInfo)).length
+    : allSubs.length;
+  const participants = buildExpertParticipantsList();
 
   let totalClaritySum = 0;
   let totalClarityCount = 0;
@@ -3649,108 +3579,23 @@ async function exportCustomExpertSummaryExcel() {
   const clarityIcviValues = [];
   const relevanceIcviValues = [];
 
-  const dataRows = verInfo.rows.map((rowObj, idx) => {
+  const matrixRowsHtml = orderedIds.map((id, idx) => {
+    const item = state.items[id] || {};
+    const synItem = verInfo && verInfo.publishedItems && verInfo.publishedItems[id]
+      ? verInfo.publishedItems[id]
+      : null;
+    const viText = stripLeadingNumber((synItem && synItem.text) || '');
+
     const evals = latestSubs.map(sub => {
-      const snap = (sub.snapshot && sub.snapshot[rowObj.id]) || {};
+      const snap = (sub.snapshot && sub.snapshot[id]) || {};
+      const cl = Number(snap.clarityScore || 0);
+      const rel = Number(snap.relevanceScore || snap.score || 0);
       return {
-        clarityScore: Number(snap.clarityScore || 0),
-        relevanceScore: Number(snap.relevanceScore || 0),
+        expertName: getSubmissionDisplayName(sub, 'Chuyên gia'),
+        clarityScore: cl >= 1 && cl <= 4 ? cl : 0,
+        relevanceScore: rel >= 1 && rel <= 4 ? rel : 0,
         comment: String(snap.comment || '').trim()
       };
-    });
-
-    const validCl = evals.filter(e => e.clarityScore >= 1 && e.clarityScore <= 4);
-    const validRel = evals.filter(e => e.relevanceScore >= 1 && e.relevanceScore <= 4);
-
-    let clAvg = '';
-    let clIcvi = '';
-    if (validCl.length > 0) {
-      const sum = validCl.reduce((s, e) => s + e.clarityScore, 0);
-      totalClaritySum += sum;
-      totalClarityCount += validCl.length;
-      clAvg = Number((sum / validCl.length).toFixed(2));
-      const icvi = validCl.filter(e => e.clarityScore >= 3).length / validCl.length;
-      clarityIcviValues.push(icvi);
-      clIcvi = Number(icvi.toFixed(2));
-    }
-
-    let relAvg = '';
-    let relIcvi = '';
-    if (validRel.length > 0) {
-      const sum = validRel.reduce((s, e) => s + e.relevanceScore, 0);
-      totalRelevanceSum += sum;
-      totalRelevanceCount += validRel.length;
-      relAvg = Number((sum / validRel.length).toFixed(2));
-      const icvi = validRel.filter(e => e.relevanceScore >= 3).length / validRel.length;
-      relevanceIcviValues.push(icvi);
-      relIcvi = Number(icvi.toFixed(2));
-    }
-
-    const row = [
-      idx + 1,
-      ...verInfo.columns.map(c => (rowObj.cells && rowObj.cells[c.id]) || ''),
-      clAvg,
-      clIcvi,
-      relAvg,
-      relIcvi
-    ];
-
-    evals.forEach(e => {
-      const clRb = getRubricItem(e.clarityScore);
-      const relRb = getRubricItem(e.relevanceScore);
-      row.push(
-        clRb ? `${clRb.score} - ${clRb.clarity}` : '',
-        relRb ? `${relRb.score} - ${relRb.relevance}` : '',
-        e.comment || ''
-      );
-    });
-
-    return row;
-  });
-
-  const overallClAvg = totalClarityCount > 0 ? Number((totalClaritySum / totalClarityCount).toFixed(2)) : '';
-  const overallRelAvg = totalRelevanceCount > 0 ? Number((totalRelevanceSum / totalRelevanceCount).toFixed(2)) : '';
-  const sCviCl = clarityIcviValues.length > 0 ? Number((clarityIcviValues.reduce((s, v) => s + v, 0) / clarityIcviValues.length).toFixed(2)) : '';
-  const sCviRel = relevanceIcviValues.length > 0 ? Number((relevanceIcviValues.reduce((s, v) => s + v, 0) / relevanceIcviValues.length).toFixed(2)) : '';
-
-  const metaRows = [
-    [`TỔNG HỢP ĐÁNH GIÁ — ${verInfo.title.toUpperCase()}`, ''],
-    ['Phiên bản đánh giá', `Phiên bản #${verInfo.versionNumber} (${formatSavedTime(verInfo.publishedAt) || '—'})`],
-    ['Số chuyên gia đã gửi phiếu', latestSubs.length],
-    ['Điểm TB chung (Rõ ràng) / S-CVI/Ave (Rõ ràng)', `${overallClAvg !== '' ? overallClAvg : '—'} / ${sCviCl !== '' ? sCviCl : '—'}`],
-    ['Điểm TB chung (Liên quan) / S-CVI/Ave (Liên quan)', `${overallRelAvg !== '' ? overallRelAvg : '—'} / ${sCviRel !== '' ? sCviRel : '—'}`],
-    []
-  ];
-
-  const emptyCols = verInfo.columns.map((_, i) => (i === verInfo.columns.length - 1 ? 'TỔNG HỢP (TB chung & S-CVI/Ave)' : ''));
-  const summaryRow = ['', ...emptyCols, overallClAvg, sCviCl, overallRelAvg, sCviRel];
-
-  const stamp = new Date().toISOString().slice(0, 10);
-  await writeExcelOrCsv(
-    `TongHop_DanhGiaTuyChon_v${verInfo.versionNumber}_${stamp}`,
-    'TongHopTuyChon',
-    [...metaRows, headerRow, ...dataRows, summaryRow],
-    colWidths
-  );
-}
-
-function exportJSON() {
-  const payload = {
-    exportedAt: new Date().toISOString(),
-    accounts: state.accounts,
-    items: state.items,
-    inviteLinks: state.inviteLinks,
-    synthesis: state.synthesisDoc,
-    synthesisVersions: state.synthesisVersions,
-    customEvaluation: state.customEvalDoc,
-    forwardDrafts: state.forwardDraftsByUser,
-    backDrafts: state.backDraftsByUser,
-    expertDrafts: state.expertDraftsByUser,
-    forwardSubmissions: state.forwardSubmissions,
-    backSubmissions: state.backSubmissions,
-    expertSubmissions: state.expertSubmissions,
-    customExpertSubmissions: state.customExpertSubmissions
-  };
     }).filter(e => e.clarityScore > 0 || e.relevanceScore > 0);
 
     const clEvals = evals.filter(e => e.clarityScore >= 1 && e.clarityScore <= 4);
@@ -4046,180 +3891,180 @@ function buildSubmittedExpertListHTML(list) {
 
   return `
     <div class="space-y-4">
-      ${list.map((sub, vIdx) => {
-        const versionNum = totalVersions - vIdx;
-        const isLatest = vIdx === 0;
-        const displayTime = formatSavedTime(sub.serverTimestamp || sub.submittedAt) || '—';
-        const senderName = getSubmissionDisplayName(sub, 'Chuyên gia');
-        const matchesLatestSyn = latestVerInfo ? doesExpertSubmissionMatchVersion(sub, latestVerInfo) : false;
-        const synVerTag = sub.synthesisVersionNumber
-          ? `Phiên bản #${sub.synthesisVersionNumber}`
-          : (matchesLatestSyn && latestVerInfo && latestVerInfo.versionNumber ? `Phiên bản #${latestVerInfo.versionNumber}` : 'Phiên bản cũ');
+async function downloadSubmittedCustomExpertExcel(subId) {
+  const sub = state.customExpertSubmissions.find(s => s.id === subId);
+  if (!sub) return;
+  const sender = getSubmissionDisplayName(sub, 'ChuyenGia');
+  const title = sub.customTitle || 'Đánh giá tùy chọn';
+  const cols = Array.isArray(sub.customColumns) ? sub.customColumns : [];
+  const rowIds = Array.isArray(sub.customRowIds)
+    ? sub.customRowIds
+    : Object.keys(sub.snapshot || {}).sort((a, b) => ((sub.snapshot[a] && sub.snapshot[a].order) ?? 0) - ((sub.snapshot[b] && sub.snapshot[b].order) ?? 0));
 
-        const rowsHtml = orderedIds.map((id, idx) => {
-          const snapItem = (sub.snapshot && sub.snapshot[id]) || {};
-          const clRb = getRubricItem(snapItem.clarityScore);
-          const relRb = getRubricItem(snapItem.relevanceScore);
-          const legacyRb = getRubricItem(snapItem.score);
-          const fwdList = Array.isArray(snapItem.forwardList)
-            ? snapItem.forwardList
-            : [snapItem.forward1 || '', snapItem.forward2 || ''];
-          const bckList = Array.isArray(snapItem.backList)
-            ? snapItem.backList
-            : [snapItem.back1 || '', snapItem.back2 || ''];
+  const metaRows = [
+    [`PHIẾU ĐÁNH GIÁ — ${title.toUpperCase()}`, ''],
+    ['Phiên bản đánh giá', sub.customVersionNumber ? `Phiên bản #${sub.customVersionNumber}` : '—'],
+    ['Chuyên gia', `${sender}${sub.submittedByEmail ? ` (${sub.submittedByEmail})` : ''}`],
+    ['Thời gian gửi', formatSavedTime(sub.serverTimestamp || sub.submittedAt) || '—'],
+    []
+  ];
 
-          const renderMiniStack = (arr, prefix) => `
-            <div class="divide-y divide-sky-100">
-              ${arr.map((t, i) => `
-                <div class="${i === 0 ? 'pb-1' : 'pt-1'}">
-                  <div class="text-[10px] font-bold text-sky-700">${prefix} ${i + 1}</div>
-                  <div class="text-xs text-slate-700 whitespace-pre-wrap">${t ? escapeHtml(t) : '<span class="text-slate-400">—</span>'}</div>
-                </div>
-              `).join('')}
-            </div>
-          `;
+  const headerRow = ['STT', ...cols.map(c => c.label || 'CỘT'), 'MỨC ĐỘ RÕ RÀNG', 'MỨC ĐỘ LIÊN QUAN', 'GÓP Ý CHỈNH SỬA'];
+  const dataRows = rowIds.map((rid, idx) => {
+    const snap = (sub.snapshot && sub.snapshot[rid]) || {};
+    const clRb = getRubricItem(snap.clarityScore);
+    const relRb = getRubricItem(snap.relevanceScore);
+    return [
+      idx + 1,
+      ...cols.map(c => (snap.cells && snap.cells[c.id]) || ''),
+      clRb ? `${clRb.score} - ${clRb.clarity}` : '',
+      relRb ? `${relRb.score} - ${relRb.relevance}` : '',
+      snap.comment || ''
+    ];
+  });
 
-          let scoreCell = '<span class="text-slate-400">—</span>';
-          if (clRb || relRb) {
-            scoreCell = `
-              <div class="space-y-1 text-left">
-                <div>
-                  <div class="text-[10px] font-bold uppercase text-sky-800">Rõ ràng</div>
-                  ${clRb ? `<span class="inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${clRb.badgeClass}">${clRb.score} — ${escapeHtml(clRb.clarity)}</span>` : '<span class="text-slate-400">—</span>'}
-                </div>
-                <div class="pt-1 border-t border-sky-100">
-                  <div class="text-[10px] font-bold uppercase text-sky-800">Liên quan</div>
-                  ${relRb ? `<span class="inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${relRb.badgeClass}">${relRb.score} — ${escapeHtml(relRb.relevance)}</span>` : '<span class="text-slate-400">—</span>'}
-                </div>
-              </div>
-            `;
-          } else if (legacyRb) {
-            scoreCell = `<span class="inline-block px-2.5 py-1 rounded-lg border text-xs font-bold ${legacyRb.badgeClass}">${legacyRb.score} — ${escapeHtml(snapItem.level || legacyRb.relevance)}</span>`;
-          }
-
-          return `
-            <tr class="border-b border-sky-200 hover:bg-sky-50/40">
-              <td class="border-r border-sky-200 py-2 px-2 font-bold text-sky-900 align-middle w-12 text-center bg-sky-50/30">${idx + 1}</td>
-              <td class="border-r border-sky-200 py-2 px-2.5 text-slate-700 align-middle whitespace-pre-wrap">${snapItem.english ? escapeHtml(snapItem.english) : '<span class="text-slate-400">—</span>'}</td>
-              <td class="border-r border-sky-200 py-2 px-2.5 align-middle">${renderMiniStack(fwdList, 'Dịch xuôi')}</td>
-              <td class="border-r border-sky-200 py-2 px-2.5 align-middle">${renderMiniStack(bckList, 'Dịch ngược')}</td>
-              <td class="border-r border-sky-200 py-2 px-2.5 text-sky-950 font-medium align-middle whitespace-pre-wrap">${snapItem.vietnamese ? escapeHtml(snapItem.vietnamese) : '<span class="text-slate-400">—</span>'}</td>
-              <td class="border-r border-sky-200 py-2 px-2.5 text-center align-middle">${scoreCell}</td>
-              <td class="py-2 px-2.5 text-slate-700 align-middle whitespace-pre-wrap">${snapItem.comment ? escapeHtml(snapItem.comment) : '<span class="text-slate-400">—</span>'}</td>
-            </tr>
-          `;
-        }).join('');
-
-        return `
-          <details ${isLatest ? 'open' : ''} class="bg-white rounded-2xl border ${isLatest ? 'border-sky-300' : 'border-sky-200'} shadow-sm overflow-hidden">
-            <summary class="cursor-pointer list-none px-5 py-3.5 bg-sky-100/70 hover:bg-sky-100 flex flex-wrap items-center justify-between gap-2 transition">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="px-2.5 py-0.5 rounded-lg text-xs font-bold ${isLatest ? 'bg-sky-500 text-white' : 'bg-white text-sky-900 border border-sky-200'}">
-                  Phiếu #${versionNum}${isLatest ? ' • Mới nhất' : ''}
-                </span>
-                <span class="px-2 py-0.5 rounded-md text-xs font-semibold border ${
-                  matchesLatestSyn
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border-amber-200'
-                }">
-                  ${escapeHtml(synVerTag)}${matchesLatestSyn ? ' • Bản mới nhất' : ' (Bản cũ)'}
-                </span>
-                <span class="text-sm font-bold text-sky-950">${escapeHtml(senderName)}</span>
-                ${sub.submittedByEmail ? `<span class="text-xs font-mono text-sky-700">(${escapeHtml(sub.submittedByEmail)})</span>` : ''}
-                <span class="text-xs text-slate-600">• Lúc: <strong class="text-sky-900">${displayTime}</strong></span>
-              </div>
-              <div class="flex items-center gap-2">
-                ${typeof sub.averageClarityScore === 'number' && typeof sub.averageRelevanceScore === 'number'
-                  ? `<span class="px-2.5 py-0.5 text-xs font-bold rounded-full bg-white text-sky-900 border border-sky-200">RR: ${sub.averageClarityScore.toFixed(2)} • LQ: ${sub.averageRelevanceScore.toFixed(2)}</span>`
-                  : (typeof sub.averageScore === 'number' ? `<span class="px-2.5 py-0.5 text-xs font-bold rounded-full bg-white text-sky-900 border border-sky-200">TB: ${sub.averageScore.toFixed(2)}/4</span>` : '')}
-                <button type="button" onclick="event.preventDefault(); event.stopPropagation(); downloadSubmittedExpertExcel('${escapeAttr(sub.id)}')" class="px-2.5 py-1 text-xs font-semibold rounded-lg transition ${BTN.excelCompact}">
-                  Tải Excel
-                </button>
-              </div>
-            </summary>
-            <div class="overflow-x-auto border-t border-sky-200">
-              <table class="w-full border-collapse text-xs sm:text-sm min-w-[1060px]">
-                <thead>
-                  <tr class="bg-sky-100/80 text-sky-950 border-b border-sky-200 text-[11px] uppercase tracking-wider font-bold">
-                    <th class="border-r border-sky-200 py-2.5 px-2 text-center w-12">STT</th>
-                    <th class="border-r border-sky-200 py-2.5 px-2.5 text-left w-[14%]">BẢN GỐC</th>
-                    <th class="border-r border-sky-200 py-2.5 px-2.5 text-left w-[17%]">BẢN DỊCH XUÔI 1<br />BẢN DỊCH XUÔI 2</th>
-                    <th class="border-r border-sky-200 py-2.5 px-2.5 text-left w-[17%]">BẢN DỊCH NGƯỢC 1<br />BẢN DỊCH NGƯỢC 2</th>
-                    <th class="border-r border-sky-200 py-2.5 px-2.5 text-left w-[15%]">BẢN DỊCH XUÔI TỔNG HỢP</th>
-                    <th class="border-r border-sky-200 py-2.5 px-2.5 text-center w-[17%]">MỨC ĐỘ RÕ RÀNG<br />MỨC ĐỘ LIÊN QUAN</th>
-                    <th class="py-2.5 px-2.5 text-left">GÓP Ý CHỈNH SỬA</th>
-                  </tr>
-                </thead>
-                <tbody>${rowsHtml}</tbody>
-              </table>
-            </div>
-          </details>
-        `;
-      }).join('')}
-    </div>
-  `;
+  const safeName = String(sender).replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 24);
+  const stamp = (sub.submittedAt || new Date().toISOString()).slice(0, 10);
+  await writeExcelOrCsv(
+    `DanhGiaTuyChon_${safeName}_${stamp}`,
+    'DanhGiaTuyChon',
+    [...metaRows, headerRow, ...dataRows],
+    [8, ...cols.map(() => 36), 26, 30, 32]
+  );
 }
 
-// ============================================================================
-// 8D. MỤC 4: QUẢN LÝ TÀI KHOẢN (KHÔNG XÓA, CỘT LẦN TRUY CẬP GẦN NHẤT, CĂN GIỮA THAO TÁC)
-// ============================================================================
-function renderAccountsSection() {
-  return `
-    <div class="space-y-4">
-      <div class="bg-white rounded-2xl px-5 py-3.5 border border-sky-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-lg font-bold text-sky-950 uppercase tracking-tight">QUẢN LÝ TÀI KHOẢN (${state.accounts.length})</h2>
-      </div>
+async function exportCustomExpertSummaryExcel() {
+  const verInfo = getLatestCustomEvalVersionInfo();
+  if (!verInfo) {
+    showToast('Chưa có Bảng đánh giá tùy chọn nào được đồng bộ sang Hội đồng chuyên gia.', 'error');
+    return;
+  }
 
-      <div class="bg-white rounded-2xl border border-sky-200 shadow-sm overflow-hidden">
-        ${state.accounts.length === 0 ? `
-          <div class="p-8 text-center text-sm text-slate-500">Chưa có tài khoản nào đăng nhập vào hệ thống.</div>
-        ` : `
-          <div class="overflow-x-auto">
-            <table class="w-full border-collapse text-sm">
-              <thead>
-                <tr class="bg-sky-100/80 text-sky-950 border-b border-sky-200 text-xs uppercase tracking-wider font-bold">
-                  <th class="px-4 py-3 text-left">Họ và tên</th>
-                  <th class="px-4 py-3 text-left">Email Google</th>
-                  <th class="px-4 py-3 text-left">Lần truy cập gần nhất</th>
-                  <th class="px-4 py-3 text-center">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-sky-100">
-                ${state.accounts.map(acc => {
-                  const fullName = formatFullNameWithDegree(acc.name, acc.degree) || acc.email || '—';
-                  const subMeta = [acc.specialty, acc.org].filter(Boolean).join(' • ');
-                  const lastAccess = formatSavedTime(acc.lastAccessAt) || '—';
-                  return `
-                    <tr class="hover:bg-sky-50/40">
-                      <td class="px-4 py-3 align-middle">
-                        <div class="font-bold text-sky-950">${escapeHtml(fullName)}</div>
-                        ${subMeta ? `<div class="text-xs text-slate-500">${escapeHtml(subMeta)}</div>` : ''}
-                      </td>
-                      <td class="px-4 py-3 align-middle font-mono text-xs text-slate-700">${escapeHtml(acc.email || '—')}</td>
-                      <td class="px-4 py-3 align-middle text-xs sm:text-sm text-slate-700">${escapeHtml(lastAccess)}</td>
-                      <td class="px-4 py-3 align-middle text-center whitespace-nowrap">
-                        <button type="button" onclick="openAccountViewModal('${escapeAttr(acc.id)}')" class="px-3 py-1.5 text-xs font-semibold rounded-lg transition ${BTN.view}">
-                          Xem thông tin
-                        </button>
-                      </td>
-                    </tr>
-                  `;
-                }).join('')}
-              </tbody>
-            </table>
-          </div>
-        `}
-      </div>
-    </div>
-  `;
+  const latestSubs = getLatestCustomExpertSubPerMember();
+  const headerRow = [
+    'STT',
+    ...verInfo.columns.map(c => c.label || 'CỘT'),
+    'ĐIỂM TB RÕ RÀNG',
+    'I-CVI RÕ RÀNG',
+    'ĐIỂM TB LIÊN QUAN',
+    'I-CVI LIÊN QUAN'
+  ];
+  const colWidths = [8, ...verInfo.columns.map(() => 36), 18, 14, 18, 14];
+
+  latestSubs.forEach((sub, i) => {
+    const label = getSubmissionDisplayName(sub, `Chuyên gia ${i + 1}`);
+    headerRow.push(`RÕ RÀNG - ${label}`, `LIÊN QUAN - ${label}`, `GÓP Ý - ${label}`);
+    colWidths.push(22, 24, 30);
+  });
+
+  let totalClaritySum = 0;
+  let totalClarityCount = 0;
+  let totalRelevanceSum = 0;
+  let totalRelevanceCount = 0;
+  const clarityIcviValues = [];
+  const relevanceIcviValues = [];
+
+  const dataRows = verInfo.rows.map((rowObj, idx) => {
+    const evals = latestSubs.map(sub => {
+      const snap = (sub.snapshot && sub.snapshot[rowObj.id]) || {};
+      return {
+        clarityScore: Number(snap.clarityScore || 0),
+        relevanceScore: Number(snap.relevanceScore || 0),
+        comment: String(snap.comment || '').trim()
+      };
+    });
+
+    const validCl = evals.filter(e => e.clarityScore >= 1 && e.clarityScore <= 4);
+    const validRel = evals.filter(e => e.relevanceScore >= 1 && e.relevanceScore <= 4);
+
+    let clAvg = '';
+    let clIcvi = '';
+    if (validCl.length > 0) {
+      const sum = validCl.reduce((s, e) => s + e.clarityScore, 0);
+      totalClaritySum += sum;
+      totalClarityCount += validCl.length;
+      clAvg = Number((sum / validCl.length).toFixed(2));
+      const icvi = validCl.filter(e => e.clarityScore >= 3).length / validCl.length;
+      clarityIcviValues.push(icvi);
+      clIcvi = Number(icvi.toFixed(2));
+    }
+
+    let relAvg = '';
+    let relIcvi = '';
+    if (validRel.length > 0) {
+      const sum = validRel.reduce((s, e) => s + e.relevanceScore, 0);
+      totalRelevanceSum += sum;
+      totalRelevanceCount += validRel.length;
+      relAvg = Number((sum / validRel.length).toFixed(2));
+      const icvi = validRel.filter(e => e.relevanceScore >= 3).length / validRel.length;
+      relevanceIcviValues.push(icvi);
+      relIcvi = Number(icvi.toFixed(2));
+    }
+
+    const row = [
+      idx + 1,
+      ...verInfo.columns.map(c => (rowObj.cells && rowObj.cells[c.id]) || ''),
+      clAvg,
+      clIcvi,
+      relAvg,
+      relIcvi
+    ];
+
+    evals.forEach(e => {
+      const clRb = getRubricItem(e.clarityScore);
+      const relRb = getRubricItem(e.relevanceScore);
+      row.push(
+        clRb ? `${clRb.score} - ${clRb.clarity}` : '',
+        relRb ? `${relRb.score} - ${relRb.relevance}` : '',
+        e.comment || ''
+      );
+    });
+
+    return row;
+  });
+
+  const overallClAvg = totalClarityCount > 0 ? Number((totalClaritySum / totalClarityCount).toFixed(2)) : '';
+  const overallRelAvg = totalRelevanceCount > 0 ? Number((totalRelevanceSum / totalRelevanceCount).toFixed(2)) : '';
+  const sCviCl = clarityIcviValues.length > 0 ? Number((clarityIcviValues.reduce((s, v) => s + v, 0) / clarityIcviValues.length).toFixed(2)) : '';
+  const sCviRel = relevanceIcviValues.length > 0 ? Number((relevanceIcviValues.reduce((s, v) => s + v, 0) / relevanceIcviValues.length).toFixed(2)) : '';
+
+  const metaRows = [
+    [`TỔNG HỢP ĐÁNH GIÁ — ${verInfo.title.toUpperCase()}`, ''],
+    ['Phiên bản đánh giá', `Phiên bản #${verInfo.versionNumber} (${formatSavedTime(verInfo.publishedAt) || '—'})`],
+    ['Số chuyên gia đã gửi phiếu', latestSubs.length],
+    ['Điểm TB chung (Rõ ràng) / S-CVI/Ave (Rõ ràng)', `${overallClAvg !== '' ? overallClAvg : '—'} / ${sCviCl !== '' ? sCviCl : '—'}`],
+    ['Điểm TB chung (Liên quan) / S-CVI/Ave (Liên quan)', `${overallRelAvg !== '' ? overallRelAvg : '—'} / ${sCviRel !== '' ? sCviRel : '—'}`],
+    []
+  ];
+
+  const emptyCols = verInfo.columns.map((_, i) => (i === verInfo.columns.length - 1 ? 'TỔNG HỢP (TB chung & S-CVI/Ave)' : ''));
+  const summaryRow = ['', ...emptyCols, overallClAvg, sCviCl, overallRelAvg, sCviRel];
+
+  const stamp = new Date().toISOString().slice(0, 10);
+  await writeExcelOrCsv(
+    `TongHop_DanhGiaTuyChon_v${verInfo.versionNumber}_${stamp}`,
+    'TongHopTuyChon',
+    [...metaRows, headerRow, ...dataRows, summaryRow],
+    colWidths
+  );
 }
 
-function openAccountViewModal(accId) {
-  const acc = state.accounts.find(a => a.id === accId);
-  if (!acc) return;
-  const setText = (id, val) => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = val || '—';
+function exportJSON() {
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    accounts: state.accounts,
+    items: state.items,
+    inviteLinks: state.inviteLinks,
+    synthesis: state.synthesisDoc,
+    synthesisVersions: state.synthesisVersions,
+    customEvaluation: state.customEvalDoc,
+    forwardDrafts: state.forwardDraftsByUser,
+    backDrafts: state.backDraftsByUser,
+    expertDrafts: state.expertDraftsByUser,
+    forwardSubmissions: state.forwardSubmissions,
+    backSubmissions: state.backSubmissions,
+    expertSubmissions: state.expertSubmissions,
+    customExpertSubmissions: state.customExpertSubmissions
   };
   setText('view-acc-name', formatFullNameWithDegree(acc.name, acc.degree) || acc.name || '—');
   setText('view-acc-last-access', formatSavedTime(acc.lastAccessAt) || '—');
